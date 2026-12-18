@@ -4,6 +4,8 @@ import {
   DEFAULT_REMINDER,
   cancelDailyReminder,
   loadReminderSettings,
+  needsExactAlarmPermission,
+  openExactAlarmSettings,
   ReminderSettings,
   saveReminderSettings,
   scheduleDailyReminder,
@@ -472,6 +474,22 @@ export default function HomeScreen() {
                 <Text className="text-slate-500 text-[10px] mt-1">Menit</Text>
               </View>
             </View>
+
+            {needsExactAlarmPermission() && (
+              <View className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40">
+                <Text className="text-amber-300 text-xs font-bold mb-1">Agar notifikasi tepat waktu</Text>
+                <Text className="text-slate-300 text-[11px] mb-2">
+                  Android bisa menunda notifikasi beberapa menit jika izin &quot;Alarm &amp; pengingat&quot; belum aktif.
+                  Aktifkan izinnya, lalu tekan Simpan lagi.
+                </Text>
+                <TouchableOpacity
+                  onPress={openExactAlarmSettings}
+                  className="self-start px-3 py-2 rounded-lg bg-amber-500/20 border border-amber-500/50"
+                >
+                  <Text className="text-amber-200 text-xs font-bold">Buka Pengaturan Alarm &amp; Pengingat</Text>
+                </TouchableOpacity>
+              </View>
+            )}
 
             <View className="flex-row gap-3 w-full">
               <TouchableOpacity onPress={() => setReminderModalVisible(false)} className="flex-1 p-3 rounded-xl bg-slate-800 items-center"><Text className="text-slate-300 font-bold">Batal</Text></TouchableOpacity>
