@@ -1,4 +1,13 @@
+import { TimePicker } from '@/components/time-picker';
 import { Account, Category } from '@/types/types';
+import {
+  DEFAULT_REMINDER,
+  cancelDailyReminder,
+  loadReminderSettings,
+  ReminderSettings,
+  saveReminderSettings,
+  scheduleDailyReminder,
+} from '@/utils/notifications';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSQLiteContext } from 'expo-sqlite';
 import React, { useCallback, useState } from 'react';
@@ -19,6 +28,8 @@ export default function HomeScreen() {
   const [categoryModalVisible, setCategoryModalVisible] = useState(false);
 
   const [transType, setTransType] = useState<'income' | 'expense' | 'transfer'>('expense');
+  const [transHour, setTransHour] = useState(() => new Date().getHours());
+  const [transMinute, setTransMinute] = useState(() => new Date().getMinutes());
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [selectedAccount, setSelectedAccount] = useState<number | null>(null);
@@ -30,6 +41,12 @@ export default function HomeScreen() {
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [newCategoryName, setNewCategoryName] = useState('');
 
+  const [reminder, setReminder] = useState<ReminderSettings>(DEFAULT_REMINDER);
+  const [reminderModalVisible, setReminderModalVisible] = useState(false);
+  const [reminderEnabledDraft, setReminderEnabledDraft] = useState(DEFAULT_REMINDER.enabled);
+  const [reminderHourDraft, setReminderHourDraft] = useState(DEFAULT_REMINDER.hour);
+  const [reminderMinuteDraft, setReminderMinuteDraft] = useState(DEFAULT_REMINDER.minute);
+
   // --- LOAD DATA ---
   useFocusEffect(
     useCallback(() => { fetchData(); }, [])
@@ -38,6 +55,7 @@ export default function HomeScreen() {
   const fetchData = async () => {
     await fetchAccountsAndBalance();
     await fetchCategories();
+    setReminder(await loadReminderSettings(db));
   };
 
   const fetchAccountsAndBalance = async () => {
@@ -77,7 +95,16 @@ export default function HomeScreen() {
 
     if (!cleanAmount || cleanAmount <= 0) return Alert.alert("Error", "Masukkan jumlah uang yang valid");
 
-    const dateNow = new Date().toISOString();
+    const now = new Date();
+    const dateNow = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      transHour,
+      transMinute,
+      now.getSeconds(),
+      now.getMilliseconds()
+    ).toISOString();
 
     if (transType === 'transfer') {
         if (!selectedAccount || !selectedAccount2) return Alert.alert("Error", "Pilih dompet asal dan tujuan");
@@ -85,12 +112,13 @@ export default function HomeScreen() {
 
         const sourceAcc = accounts.find(a => a.id === selectedAccount);
         const destAcc = accounts.find(a => a.id === selectedAccount2);
+        const transferGroup = `trf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         
-        await db.runAsync("INSERT INTO transactions (amount, type, description, account_id, category_id, date) VALUES (?, ?, ?, ?, ?, ?)", 
-            [cleanAmount, 'expense', description || `Transfer ke ${destAcc?.name}`, selectedAccount, null, dateNow]);
+        await db.runAsync("INSERT INTO transactions (amount, type, description, account_id, category_id, date, transfer_group) VALUES (?, ?, ?, ?, ?, ?, ?)", 
+            [cleanAmount, 'expense', description || `Transfer ke ${destAcc?.name}`, selectedAccount, null, dateNow, transferGroup]);
         
-        await db.runAsync("INSERT INTO transactions (amount, type, description, account_id, category_id, date) VALUES (?, ?, ?, ?, ?, ?)", 
-            [cleanAmount, 'income', description || `Transfer dari ${sourceAcc?.name}`, selectedAccount2, null, dateNow]);
+        await db.runAsync("INSERT INTO transactions (amount, type, description, account_id, category_id, date, transfer_group) VALUES (?, ?, ?, ?, ?, ?, ?)", 
+            [cleanAmount, 'income', description || `Transfer dari ${sourceAcc?.name}`, selectedAccount2, null, dateNow, transferGroup]);
 
     } else {
         if (!selectedCategory || !selectedAccount) return Alert.alert("Error", "Pilih kategori dan dompet");
@@ -99,6 +127,20 @@ export default function HomeScreen() {
     }
 
     setTransModalVisible(false); resetForm(); fetchData(); 
+  };
+
+  const openTransactionModal = (type: 'income' | 'expense' | 'transfer') => {
+    const now = new Date();
+    setTransType(type);
+    setTransHour(now.getHours());
+    setTransMinute(now.getMinutes());
+    setTransModalVisible(true);
+  };
+
+  const setTransTimeToNow = () => {
+    const now = new Date();
+    setTransHour(now.getHours());
+    setTransMinute(now.getMinutes());
   };
 
   const handleSaveAccount = async () => {
@@ -142,8 +184,46 @@ export default function HomeScreen() {
   
   const formatRupiah = (n: number) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(n);
 
+  const formatReminderTime = (hour: number, minute: number) =>
+    `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+
+  const openReminderModal = () => {
+    setReminderEnabledDraft(reminder.enabled);
+    setReminderHourDraft(reminder.hour);
+    setReminderMinuteDraft(reminder.minute);
+    setReminderModalVisible(true);
+  };
+
+  const changeReminderTime = (deltaMinutes: number) => {
+    const totalMinutes = (reminderHourDraft * 60 + reminderMinuteDraft + deltaMinutes + 1440) % 1440;
+    setReminderHourDraft(Math.floor(totalMinutes / 60));
+    setReminderMinuteDraft(totalMinutes % 60);
+  };
+
+  const handleSaveReminder = async () => {
+    if (reminderEnabledDraft) {
+      const result = await scheduleDailyReminder(reminderHourDraft, reminderMinuteDraft);
+      if (!result.success) {
+        Alert.alert('Pengingat Gagal', result.message ?? 'Terjadi kesalahan saat mengatur pengingat.');
+        return;
+      }
+    } else {
+      await cancelDailyReminder();
+    }
+
+    const newSettings: ReminderSettings = {
+      enabled: reminderEnabledDraft,
+      hour: reminderHourDraft,
+      minute: reminderMinuteDraft,
+    };
+    await saveReminderSettings(db, newSettings);
+    setReminder(newSettings);
+    setReminderModalVisible(false);
+  };
+
   return (
     <View className="flex-1 bg-slate-950">
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
       
       {/* HEADER TOTAL */}
       <View className="p-5 pt-16 bg-slate-900 rounded-b-3xl shadow-lg shadow-black/50">
@@ -188,19 +268,19 @@ export default function HomeScreen() {
       <View className="flex-row justify-between px-5 mt-6">
         <TouchableOpacity 
             className="p-3 rounded-xl w-[31%] items-center bg-emerald-600 shadow-md shadow-emerald-900/50" 
-            onPress={() => { setTransType('income'); setTransModalVisible(true); }}
+            onPress={() => openTransactionModal('income')}
         >
             <Text className="text-white font-bold text-xs">Pemasukan</Text>
         </TouchableOpacity>
         <TouchableOpacity 
             className="p-3 rounded-xl w-[31%] items-center bg-rose-600 shadow-md shadow-rose-900/50"
-            onPress={() => { setTransType('expense'); setTransModalVisible(true); }}
+            onPress={() => openTransactionModal('expense')}
         >
             <Text className="text-white font-bold text-xs">Pengeluaran</Text>
         </TouchableOpacity>
         <TouchableOpacity 
             className="p-3 rounded-xl w-[31%] items-center bg-purple-600 shadow-md shadow-purple-900/50"
-            onPress={() => { setTransType('transfer'); setTransModalVisible(true); }}
+            onPress={() => openTransactionModal('transfer')}
         >
             <Text className="text-white font-bold text-xs">Transfer</Text>
         </TouchableOpacity>
@@ -213,14 +293,33 @@ export default function HomeScreen() {
           </TouchableOpacity>
       </View>
 
+      {/* PENGINGAT HARIAN */}
+      <TouchableOpacity
+        onPress={openReminderModal}
+        className="mx-5 mb-2 bg-slate-900 border border-slate-800 rounded-xl p-4 flex-row justify-between items-center"
+      >
+        <View>
+          <Text className="text-slate-200 font-bold text-sm">Pengingat Harian</Text>
+          <Text className="text-slate-500 text-xs mt-1">
+            {reminder.enabled
+              ? `Aktif • ${formatReminderTime(reminder.hour, reminder.minute)}`
+              : 'Nonaktif • Ketuk untuk mengatur'}
+          </Text>
+        </View>
+        <Text className="text-blue-400 font-bold text-xs">Atur</Text>
+      </TouchableOpacity>
+
+      </ScrollView>
+
       {/* MODAL TRANSAKSI & TRANSFER */}
       <Modal visible={transModalVisible} animationType="slide" transparent>
         <View className="flex-1 justify-end bg-black/80">
-          <View className="bg-slate-900 rounded-t-3xl p-6 h-[80%]">
-            <Text className="text-xl font-bold mb-6 text-center text-white">
+          <View className="bg-slate-900 rounded-t-3xl p-6 h-[88%]">
+            <Text className="text-xl font-bold mb-4 text-center text-white">
                 {transType === 'income' ? 'Tambah Uang' : transType === 'expense' ? 'Kurang Uang' : 'Transfer Antar Dompet'}
             </Text>
 
+            <ScrollView showsVerticalScrollIndicator={false}>
             {/* UPDATE: Gunakan handleAmountChange untuk TextInput ini */}
             <TextInput 
               placeholder="Jumlah (Rp)" 
@@ -232,6 +331,20 @@ export default function HomeScreen() {
             />
             
             <TextInput placeholder={transType === 'transfer' ? "Catatan (Opsional)" : "Keterangan"} placeholderTextColor="#64748b" className="bg-slate-800 text-white p-4 rounded-xl mb-4 text-lg border border-slate-700" value={description} onChangeText={setDescription} />
+
+            <Text className="mb-2 font-bold text-slate-400">Jam Transaksi:</Text>
+            <View className="mb-4">
+              <TimePicker
+                hour={transHour}
+                minute={transMinute}
+                onChange={(hour, minute) => {
+                  setTransHour(hour);
+                  setTransMinute(minute);
+                }}
+                minuteStep={1}
+                onNow={setTransTimeToNow}
+              />
+            </View>
             
             {transType === 'transfer' ? (
                 <>
@@ -278,8 +391,9 @@ export default function HomeScreen() {
                     </ScrollView>
                 </>
             )}
+            </ScrollView>
 
-            <View className="flex-row gap-4 mt-auto mb-6">
+            <View className="flex-row gap-4 mt-4 mb-2">
                 <TouchableOpacity onPress={() => { setTransModalVisible(false); resetForm(); }} className="p-4 flex-1 items-center bg-slate-800 rounded-xl"><Text className="text-slate-300">Batal</Text></TouchableOpacity>
                 <TouchableOpacity onPress={addTransaction} className="p-4 flex-1 items-center bg-blue-600 rounded-xl"><Text className="text-white font-bold">Simpan</Text></TouchableOpacity>
             </View>
@@ -322,6 +436,48 @@ export default function HomeScreen() {
                 </ScrollView>
                 <TouchableOpacity onPress={() => setCategoryModalVisible(false)} className="mt-2"><Text className="text-slate-500">Tutup</Text></TouchableOpacity>
             </View>
+        </View>
+      </Modal>
+
+      {/* MODAL PENGINGAT HARIAN */}
+      <Modal visible={reminderModalVisible} animationType="fade" transparent>
+        <View className="flex-1 justify-center items-center bg-black/80">
+          <View className="w-[85%] bg-slate-900 p-6 rounded-2xl border border-slate-800">
+            <Text className="text-xl font-bold mb-1 text-white text-center">Pengingat Harian</Text>
+            <Text className="text-slate-400 text-xs text-center mb-5">Notifikasi pengingat untuk mencatat transaksi setiap hari.</Text>
+
+            <TouchableOpacity
+              onPress={() => setReminderEnabledDraft(v => !v)}
+              className={`p-4 rounded-xl mb-5 flex-row justify-between items-center border ${reminderEnabledDraft ? 'bg-blue-600/20 border-blue-600' : 'bg-slate-800 border-slate-700'}`}
+            >
+              <Text className="text-white font-bold">Aktifkan Pengingat</Text>
+              <View className={`px-3 py-1 rounded-full ${reminderEnabledDraft ? 'bg-blue-600' : 'bg-slate-700'}`}>
+                <Text className="text-white text-xs font-bold">{reminderEnabledDraft ? 'Aktif' : 'Nonaktif'}</Text>
+              </View>
+            </TouchableOpacity>
+
+            <Text className="text-slate-400 font-bold text-xs mb-2">Waktu Pengingat</Text>
+            <View className={`flex-row justify-center items-center gap-4 mb-6 ${reminderEnabledDraft ? '' : 'opacity-40'}`}>
+              <View className="items-center">
+                <TouchableOpacity onPress={() => changeReminderTime(60)} className="bg-slate-800 border border-slate-700 px-5 py-2 rounded-lg"><Text className="text-white font-bold">+</Text></TouchableOpacity>
+                <Text className="text-white text-2xl font-bold my-2">{String(reminderHourDraft).padStart(2, '0')}</Text>
+                <TouchableOpacity onPress={() => changeReminderTime(-60)} className="bg-slate-800 border border-slate-700 px-5 py-2 rounded-lg"><Text className="text-white font-bold">-</Text></TouchableOpacity>
+                <Text className="text-slate-500 text-[10px] mt-1">Jam</Text>
+              </View>
+              <Text className="text-white text-2xl font-bold mb-4">:</Text>
+              <View className="items-center">
+                <TouchableOpacity onPress={() => changeReminderTime(5)} className="bg-slate-800 border border-slate-700 px-5 py-2 rounded-lg"><Text className="text-white font-bold">+</Text></TouchableOpacity>
+                <Text className="text-white text-2xl font-bold my-2">{String(reminderMinuteDraft).padStart(2, '0')}</Text>
+                <TouchableOpacity onPress={() => changeReminderTime(-5)} className="bg-slate-800 border border-slate-700 px-5 py-2 rounded-lg"><Text className="text-white font-bold">-</Text></TouchableOpacity>
+                <Text className="text-slate-500 text-[10px] mt-1">Menit</Text>
+              </View>
+            </View>
+
+            <View className="flex-row gap-3 w-full">
+              <TouchableOpacity onPress={() => setReminderModalVisible(false)} className="flex-1 p-3 rounded-xl bg-slate-800 items-center"><Text className="text-slate-300 font-bold">Batal</Text></TouchableOpacity>
+              <TouchableOpacity onPress={handleSaveReminder} className="flex-1 p-3 rounded-xl bg-blue-600 items-center"><Text className="text-white font-bold">Simpan</Text></TouchableOpacity>
+            </View>
+          </View>
         </View>
       </Modal>
     </View>

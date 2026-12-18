@@ -17,8 +17,9 @@ export interface Transaction {
   type: 'income' | 'expense';
   description: string;
   account_id: number;
-  category_id: number;
+  category_id: number | null;
   date: string;
+  transfer_group?: string | null;
   category?: string; 
   account?: string;
 }
